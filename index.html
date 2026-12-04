@@ -496,7 +496,7 @@ async function saveATSImport(p){
 async function saveATSPosting(p){
  if(!canEdit())throw Error('조회 전용 계정입니다.');
  if(cloudEnabled){const {error}=await cloudClient.from('ats_postings').update({opened_on:p.opened_on||null,closed_on:p.closed_on||null,operating_status:p.operating_status,
-    target_hires:p.target_hires,min_interview_pool:p.min_interview_pool,owner_name:p.owner_name||null,notes:p.notes||null})
+    target_hires:p.target_hires,owner_name:p.owner_name||null,notes:p.notes||null})
    .eq('posting_id',p.posting_id);if(error)throw error}
  const existing=ats.postings.find(x=>x.posting_id===p.posting_id);if(existing)Object.assign(existing,p);
  if(!cloudEnabled)atsSaveLocal();
@@ -521,24 +521,24 @@ async function atsParseMasterFile(file){
   if(duplicate.has(posting_id)){skipped.push(`중복 공고 ID ${posting_id}`);continue}duplicate.add(posting_id);
   const opened_on=get(r,'오픈일 (입력)','오픈일'),closed_on=get(r,'클로징일 (입력)','클로징일');
   const operating_status=get(r,'운영 상태 (입력)','운영 상태');
-  const target=get(r,'채용 목표(명)','채용 목표 인원'),minimum=get(r,'최소 면접 진행 인원','면접 풀 최소(명)','면접풀 기준');
+  const target=get(r,'채용 목표(명)','채용 목표 인원');
   const owner=get(r,'채용 담당자','담당자'),notes=get(r,'비고','운영 메모');
   const cleanDate=(v)=>{if(!v)return null;if(/^\d{5}(\.\d+)?$/.test(v))return atsISO(Number(v))?.slice(0,10)||null;return /^\d{4}-\d{2}-\d{2}$/.test(v)?v:null};
   const start=cleanDate(opened_on),end=cleanDate(closed_on);
   if((opened_on&&!start)||(closed_on&&!end)){skipped.push(`날짜 형식 오류 · ${posting_id}`);continue}
   if(start&&end&&start>end){skipped.push(`마감일이 오픈일보다 빠름 · ${posting_id}`);continue}
   if(operating_status&&!['미확인','진행중','마감','보류'].includes(operating_status)){skipped.push(`알 수 없는 운영 상태 · ${posting_id}`);continue}
-  if((target&&!/^\d+$/.test(target))||(minimum&&!/^\d+$/.test(minimum))){skipped.push(`목표 인원 형식 오류 · ${posting_id}`);continue}
+  if(target&&!/^\d+$/.test(target)){skipped.push(`목표 인원 형식 오류 · ${posting_id}`);continue}
   out.push({posting_id,opened_on:start,closed_on:end,operating_status:operating_status||'',
-    target_hires:target?Number(target):null,min_interview_pool:minimum?Number(minimum):null,owner_name:owner||null,notes:notes||null});
+    target_hires:target?Number(target):null,owner_name:owner||null,notes:notes||null});
  }
  if(!out.length)throw Error('변경 가능한 공고가 없습니다. 공고 ID가 ATS 업로드 데이터와 일치하는지 확인하세요.');
  return {rows:out,skipped};
 }
 function atsMasterCSV(){
  const stats=new Map(atsModel().groups.map(p=>[p.posting_id,p]));
- const rows=[['공고 ID','공고명','오픈일','클로징일','운영 상태','채용 목표 인원','최소 면접 진행 인원','담당자','운영 메모','최초 지원일 (참고)','최근 지원일 (참고)']];
- for(const p of ats.postings){const stat=stats.get(p.posting_id);rows.push([p.posting_id,p.title,p.opened_on||'',p.closed_on||'',atsStatus(p),p.target_hires??'',p.min_interview_pool??'',p.owner_name||'',p.notes||'',atsKoreanDate(stat?.firstApplied)||'',atsKoreanDate(stat?.lastApplied)||'']);}
+ const rows=[['공고 ID','공고명','오픈일','클로징일','운영 상태','채용 목표 인원','담당자','운영 메모','최초 지원일 (참고)','최근 지원일 (참고)']];
+ for(const p of ats.postings){const stat=stats.get(p.posting_id);rows.push([p.posting_id,p.title,p.opened_on||'',p.closed_on||'',atsStatus(p),p.target_hires??'',p.owner_name||'',p.notes||'',atsKoreanDate(stat?.firstApplied)||'',atsKoreanDate(stat?.lastApplied)||'']);}
  download('ATS_공고마스터_작성용.csv',csv(rows),'text/csv;charset=utf-8');
 }
 async function atsBulkSaveMaster(patches){
@@ -582,13 +582,11 @@ function atsModel(){
    }
   }
   total+=stat.total;active+=stat.active;accepted+=stat.accepted;waiting+=stat.waiting;estimated+=stat.waitingEstimated;unresolved+=stat.waitingUnknown;
-  const low=Number(stat.min_interview_pool)||0;
-  stat.needsSource=!atsIsTalentPool(p)&&stat.operating_status==='진행중'&&low>0&&stat.interviewActive<low;
   groups.push(stat);
  }
  return {groups,total,active,accepted,waiting,estimated,unresolved,masters:master,
   open:groups.filter(p=>atsStatus(p)==='진행중').length,
-  needsSource:groups.filter(p=>p.needsSource).length,unknown:groups.filter(p=>!p.operating_status||p.operating_status==='미확인').length};
+  unknown:groups.filter(p=>!p.operating_status||p.operating_status==='미확인').length};
 }
 function atsReportingHint(){return `<p class="mute">※ 업로드 원본 기준시점의 스냅샷입니다. 지원 건 단위(공고ID + 지원자 ID). 최종합격≠입사 완료. 면접 진입은 전형 기록 확인분이며 '면접 예정'은 제외. 과거 상태변경 원본은 전수 제공되지 않아 전환율은 확인 가능한 기록 기준입니다.</p>`}
 function atsDash(){
@@ -600,30 +598,28 @@ function atsDash(){
  const sum=field=>rows.reduce((a,p)=>a+(Number(p[field])||0),0);
  const reached=rows.reduce((a,p)=>a+(p.reached['면접 전체']||0),0),lead=rows.flatMap(p=>p.daysToATSOffer);
  const online=scope==='open',hasOpen=model.open>0;
- const sourceRows=rows.filter(p=>p.needsSource).sort((a,b)=>(b.min_interview_pool-b.interviewActive)-(a.min_interview_pool-a.interviewActive));
  const lateRows=rows.filter(p=>p.waiting>0&&atsStatus(p)==='진행중').sort((a,b)=>b.waiting-a.waiting);
  const interviewPositions=rows.filter(p=>p.interviewActive>0).length;
  const scoreValues=online
    ?[['진행 중 공고',rows.length,'개','공고 마스터 기준','blue'],['현재 평가중',sum('active'),'명','종료된 지원자·인재풀 제외',''],['면접 진행',sum('interviewActive'),'명',interviewPositions+'개 공고에서 진행','green'],['장기 대기',sum('waiting'),'명','현 전형 기준일 초과','orange']]
    :[['조회 공고',rows.length,'개',scope==='all'?'모든 운영 상태 포함':'마감 처리된 공고','blue'],['누적 지원',sum('total'),'건','공고ID + 지원자ID',''],['면접 진입 확인',reached,'건','확인 가능한 이력 기준','green'],['최종합격',sum('accepted'),'건',lead.length?'합격 소요 확인 '+lead.length+'건':'실제 입사와 별도','']];
  const title=online?'지금 채용이 어떻게 진행되고 있나요?':scope==='closed'?'마감된 채용의 결과를 한눈에':'우리 회사 채용의 전체 흐름';
- const sorted=[...rows].sort((a,b)=> online?Number(b.needsSource)-Number(a.needsSource)||b.waiting-a.waiting||b.active-a.active: b.total-a.total);
+ const sorted=[...rows].sort((a,b)=> online?b.waiting-a.waiting||b.active-a.active: b.total-a.total);
  const visible=sorted.slice(0,8),rest=sorted.slice(8);
  const stageNames=['접수·검토','1차 인터뷰','2차 인터뷰','과제','검사','면접 일정 조율','기타 면접','오퍼'];
  const currentStages=stageNames.map(k=>({name:k,count:rows.reduce((s,p)=>s+(p.stageNow[k]||0),0)})).filter(x=>x.count>0);
  const statusSummary= online
   ? `<div class="v-section-top"><div><h2 class="v-panel-title">우선 확인할 포지션</h2><p class="v-panel-desc">현재 진행 중인 공고에서만 알림을 표시해요.</p></div></div>
-     ${!sourceRows.length&&!lateRows.length?`<div class="v-empty">${!hasOpen?'공고 마스터에서 진행 중인 공고를 먼저 지정해 주세요.':'설정된 기준상 추가 알림이 없어요.'}</div>`:''}
-     ${sourceRows.slice(0,3).map(p=>`<div class="v-status-row"><div><strong class="v-short" title="${esc(p.title)}">${esc(p.title)}</strong><span class="v-mini-label">면접 중 ${p.interviewActive}명 / 최소 ${Number(p.min_interview_pool)||0}명</span></div><span class="v-tag orange">소싱 검토</span></div>`).join('')}
+     ${!lateRows.length?`<div class="v-empty">${!hasOpen?'공고 마스터에서 진행 중인 공고를 먼저 지정해 주세요.':'대기 기준을 초과한 지원자가 없어요.'}</div>`:''}
      ${lateRows.slice(0,3).map(p=>`<div class="v-status-row"><div><strong class="v-short" title="${esc(p.title)}">${esc(p.title)}</strong><span class="v-mini-label">대기 기준을 초과한 지원자 ${p.waiting}명</span></div><span class="v-tag orange">지연 확인</span></div>`).join('')}
-     ${(sourceRows.length>3||lateRows.length>3)?'<p class="v-note">그 외 공고는 아래 목록에서 확인할 수 있어요.</p>':''}`
+     ${(lateRows.length>3)?'<p class="v-note">그 외 공고는 아래 목록에서 확인할 수 있어요.</p>':''}`
   : `<div class="v-section-top"><div><h2 class="v-panel-title">주요 채용 경로</h2><p class="v-panel-desc">지원 건수가 많은 상위 유입 채널</p></div></div>
     ${(()=>{const m=new Map();const ids=new Set(rows.map(p=>p.posting_id));for(const a of ats.applications){if(ids.has(a.posting_id)){const ch=atsChannel(a.source_raw);m.set(ch,(m.get(ch)||0)+1)}}const list=[...m].sort((a,b)=>b[1]-a[1]).slice(0,5),max=list[0]?.[1]||1;return list.length?`<div class="v-bars">${list.map(([name,n])=>`<div class="v-bar-row"><span class="v-bar-name" title="${esc(name)}">${esc(name)}</span><div class="v-hbar"><i style="width:${(n/max*100).toFixed(1)}%"></i></div><span class="v-bar-value">${money(n)}건</span></div>`).join('')}</div>`:'<div class="v-empty">지원경로 데이터가 없어요.</div>'})()}`;
  const positionRow=p=>`<tr data-ats-open="${esc(p.posting_id)}" title="공고 상세 열기"><td><b class="v-pos" title="${esc(p.title)}">${esc(p.title)}</b><span class="mute">#${esc(p.posting_id)}</span></td>
    <td>${pill(atsStatus(p),atsStatus(p)==='진행중'?'g':'')}</td><td class="v-emphasize">${money(p.total)}</td>
    <td>${online?money(p.active):money(p.reached['면접 전체'])}</td><td>${online?money(p.interviewActive):money(p.accepted)}</td>
    <td>${online?(p.waiting?`<b style="color:var(--orange)">${p.waiting}명</b>`:'-'):(p.total?`<div class="v-hbar ${p.accepted>0?'green':''}" title="면접 진입 확인률"><i style="width:${percent(p.reached['면접 전체'],p.total)}%"></i></div><span class="mute">${percent(p.reached['면접 전체'],p.total)}% 확인</span>`:'-')}</td>
-   <td>${online?(p.needsSource?'<span class="v-tag orange">소싱 검토</span>':p.min_interview_pool?'<span class="v-tag green">기준 충족</span>':'<span class="mute">기준 미설정</span>'):'<span class="v-clickthrough">상세 ›</span>'}</td></tr>`;
+   <td><span class="v-clickthrough">상세 ›</span></td></tr>`;
  $('#view').innerHTML=`<section class="dash-head"><div><div class="dash-eyebrow">01 · 채용 운영 현황</div><h2 class="dash-title">${title}</h2><p class="dash-description">ATS 업로드 기록을 기준으로 계산한 채용 지표입니다.</p></div><div class="dash-toolbar"><div class="dash-segments" role="group" aria-label="공고 운영 상태 필터">${[['open','진행 중'],['closed','마감'],['all','전체']].map(([k,l])=>`<button type="button" class="${scope===k?'active':''}" data-ats-scope="${k}" aria-pressed="${scope===k}">${l} ${k==='all'?model.groups.length:model.groups.filter(p=>atsScope(p,k)).length}</button>`).join('')}</div><button class="btn s sm" id="toReport">채용 성과 ›</button></div></section>
  <div class="visual-kpis">${scoreValues.map(([label,value,unit,detail,tint])=>`<article class="visual-kpi ${tint}"><span class="vk-label">${label}</span><strong class="vk-value">${money(value)}<span style="font-size:14px;font-weight:600"> ${unit}</span></strong><span class="vk-detail">${esc(detail)}</span></article>`).join('')}</div>
  <div class="v-two-col"><section class="card"><div class="v-section-top"><div><h2 class="v-panel-title">${online?'현재 전형별 진행 인원':'포지션별 채용 규모'}</h2><p class="v-panel-desc">${online?'평가중 지원자만 · 인재풀 제외':'지원 건이 많은 공고 순 · 상위 6개'}</p></div><button type="button" class="v-link" id="dashGoReport">지표 자세히 보기 ›</button></div>
@@ -631,7 +627,7 @@ function atsDash(){
  `<div class="v-bars">${sorted.slice(0,6).map(p=>`<div class="v-bar-row"><span class="v-bar-name" title="${esc(p.title)}">${esc(p.title)}</span><div class="v-hbar"><i style="width:${(p.total/Math.max(1,sorted[0]?.total||1)*100).toFixed(1)}%"></i></div><span class="v-bar-value">${money(p.total)}건</span></div>`).join('')}</div>`}</section>
  <section class="card">${statusSummary}</section></div>
  <section class="card"><div class="v-section-top"><div><h2 class="v-panel-title">공고별 현황</h2><p class="v-panel-desc">포지션을 클릭하면 전형·채널 상세 지표를 볼 수 있어요.</p></div><button type="button" id="toMaster" class="btn s sm">공고 마스터</button></div>
- <div class="scroll"><table class="v-compact-table"><colgroup><col style="width:25%"><col style="width:14%"><col style="width:11%"><col style="width:11%"><col style="width:11%"><col style="width:14%"><col style="width:14%"></colgroup><thead><tr><th>공고명</th><th>상태</th><th>지원</th><th>${online?'평가중':'면접 진입'}</th><th>${online?'면접 중':'최종합격'}</th><th>${online?'장기 대기':'면접 진입률'}</th><th>${online?'소싱 상태':'분석'}</th></tr></thead><tbody>${visible.length?visible.map(positionRow).join(''):'<tr><td colspan="7" class="v-empty">선택한 상태의 공고가 없습니다.</td></tr>'}</tbody></table></div>
+ <div class="scroll"><table class="v-compact-table"><colgroup><col style="width:25%"><col style="width:14%"><col style="width:11%"><col style="width:11%"><col style="width:11%"><col style="width:14%"><col style="width:14%"></colgroup><thead><tr><th>공고명</th><th>상태</th><th>지원</th><th>${online?'평가중':'면접 진입'}</th><th>${online?'면접 중':'최종합격'}</th><th>${online?'장기 대기':'면접 진입률'}</th><th>상세</th></tr></thead><tbody>${visible.length?visible.map(positionRow).join(''):'<tr><td colspan="7" class="v-empty">선택한 상태의 공고가 없습니다.</td></tr>'}</tbody></table></div>
  ${rest.length?`<details class="v-details"><summary>나머지 ${rest.length}개 공고 펼쳐보기</summary><div class="scroll"><table class="v-compact-table"><tbody>${rest.map(positionRow).join('')}</tbody></table></div></details>`:''}</section>
  <p class="v-banner-bottom">원본 추출 시점 ${esc(ats.asOf?new Date(ats.asOf).toLocaleString('ko-KR',{timeZone:'Asia/Seoul'})+' KST':'미확인')} · 최종합격은 입사 완료와 다릅니다. 면접 진입은 확인된 전형 기록 기준입니다.</p>`;
  $$('[data-ats-scope]').forEach(el=>el.onclick=()=>{ats.filter=el.dataset.atsScope;render()});
@@ -665,9 +661,8 @@ function atsMaster(){
  <form id="atsMasterForm"><div class="grid g2"><div><label>공고 오픈일</label><input id="atsOpen" type="date" value="${esc(atsDateInput(edit.opened_on))}"></div><div><label>클로징일 (진행 중이면 공란)</label><input id="atsClose" type="date" value="${esc(atsDateInput(edit.closed_on))}"></div>
  <div><label>운영 상태</label><select id="atsStatus">${['미확인','진행중','마감','보류'].map(s=>`<option ${edit.operating_status===s?'selected':''}>${s}</option>`).join('')}</select></div>
  <div><label>채용 목표 인원 (선택)</label><input type="number" min="0" max="999" id="atsTarget" value="${edit.target_hires??''}"></div>
- <div><label>최소 면접 진행 인원 (선택)</label><input type="number" min="0" max="999" id="atsMin" value="${edit.min_interview_pool??''}"></div>
  <div><label>담당자 (선택)</label><input id="atsOwner" value="${esc(edit.owner_name||'')}"></div></div>
- <p class="mute">※ 날짜를 모르면 비워두세요. 현재 채용 중인 공고만 '진행중'으로 바꾸고, 과거 공고는 날짜 없이도 '마감'으로 표시할 수 있습니다. 면접 최소 인원은 평가중이며 현재 면접 단계에 있는 지원자 수를 판단하는 기준입니다.</p>
+ <p class="mute">※ 날짜를 모르면 비워두세요. 현재 채용 중인 공고만 '진행중'으로 바꾸고, 과거 공고는 날짜 없이도 '마감'으로 표시할 수 있습니다.</p>
  <label>운영 메모 (선택)</label><textarea id="atsNotes" style="min-height:66px">${esc(edit.notes||'')}</textarea>
  <p class="row"><button type="submit" class="btn" id="saveATSMaster">설정 저장</button><button type="button" class="btn s" id="cancelATSMaster">취소</button></p></form></div>`:''}
  <div class="card"><div class="row" style="justify-content:space-between"><h2>공고 마스터 <span class="mute">공고 ID별 1회만 설정</span></h2><span class="mute">총 ${sorted.length}개</span></div>
@@ -680,12 +675,12 @@ function atsMaster(){
  <div class="row" style="justify-content:space-between;gap:10px;margin-bottom:10px">
  <input id="atsMasterSearch" value="${esc(ats.masterQuery||'')}" placeholder="공고명 또는 ID로 검색" aria-label="공고명 또는 ID로 검색" style="max-width:360px">
  <span class="mute" id="atsMasterCount" aria-live="polite"></span></div>
- <div class="scroll"><table><thead><tr><th>공고명 / ID</th><th>운영</th><th>오픈일</th><th>클로징일</th><th>ATS 최초 지원</th><th>ATS 최근 지원</th><th>목표</th><th>최소 면접 진행</th><th>소싱 JD</th><th>수정</th></tr></thead><tbody id="atsMasterRows"></tbody></table></div></div>`;
+ <div class="scroll"><table><thead><tr><th>공고명 / ID</th><th>운영</th><th>오픈일</th><th>클로징일</th><th>ATS 최초 지원</th><th>ATS 최근 지원</th><th>목표</th><th>소싱 JD</th><th>수정</th></tr></thead><tbody id="atsMasterRows"></tbody></table></div></div>`;
  const draw=()=>{
   const q=(ats.masterQuery||'').trim().toLocaleLowerCase();
   const visible=sorted.filter(p=>(ats.masterFilter==='all'||atsStatus(p)===ats.masterFilter)&&(p.title+' '+p.posting_id).toLocaleLowerCase().includes(q));
   $('#atsMasterCount').textContent=`표시 ${visible.length}개 / 전체 ${sorted.length}개`;
-  $('#atsMasterRows').innerHTML=visible.map(p=>`<tr><td><b>${esc(p.title)}</b><div class="mute">${esc(p.posting_id)}</div></td><td>${esc(p.operating_status||'미확인')}</td><td>${esc(p.opened_on||'미확인')}</td><td>${esc(p.closed_on||'미확인')}</td><td>${esc(atsKoreanDate(stats.get(p.posting_id)?.firstApplied)||'-')}</td><td>${esc(atsKoreanDate(stats.get(p.posting_id)?.lastApplied)||'-')}</td><td>${p.target_hires??'-'}</td><td>${p.min_interview_pool??'-'}</td><td>${atsStatus(p)==='진행중'?`<button class="btn s sm" data-sourcing-jd="${esc(p.posting_id)}">${data.jds.some(j=>j.postingId===p.posting_id&&hasJdContent(j))?'JD 열기':'JD 등록'}</button>`:'-'}</td><td><button class="btn s sm" data-ats-edit="${esc(p.posting_id)}">설정</button></td></tr>`).join('')||'<tr><td colspan="10" class="empty">선택한 운영 상태와 검색어에 해당하는 공고가 없습니다.</td></tr>';
+  $('#atsMasterRows').innerHTML=visible.map(p=>`<tr><td><b>${esc(p.title)}</b><div class="mute">${esc(p.posting_id)}</div></td><td>${esc(p.operating_status||'미확인')}</td><td>${esc(p.opened_on||'미확인')}</td><td>${esc(p.closed_on||'미확인')}</td><td>${esc(atsKoreanDate(stats.get(p.posting_id)?.firstApplied)||'-')}</td><td>${esc(atsKoreanDate(stats.get(p.posting_id)?.lastApplied)||'-')}</td><td>${p.target_hires??'-'}</td><td>${atsStatus(p)==='진행중'?`<button class="btn s sm" data-sourcing-jd="${esc(p.posting_id)}">${data.jds.some(j=>j.postingId===p.posting_id&&hasJdContent(j))?'JD 열기':'JD 등록'}</button>`:'-'}</td><td><button class="btn s sm" data-ats-edit="${esc(p.posting_id)}">설정</button></td></tr>`).join('')||'<tr><td colspan="9" class="empty">선택한 운영 상태와 검색어에 해당하는 공고가 없습니다.</td></tr>';
   $$('[data-ats-edit]').forEach(e=>e.onclick=()=>{ats.edit=e.dataset.atsEdit;render()});
   $$('[data-sourcing-jd]').forEach(e=>e.onclick=()=>{
    const postingId=e.dataset.sourcingJd;
@@ -714,7 +709,7 @@ function atsMaster(){
  if(edit){$('#cancelATSMaster').onclick=()=>{ats.edit='';render()};$('#atsMasterForm').onsubmit=async e=>{e.preventDefault();const open=$('#atsOpen').value,close=$('#atsClose').value;
   if(open&&close&&close<open)return alert('클로징일이 오픈일보다 빠를 수 없습니다.');
   const p={posting_id:edit.posting_id,opened_on:open||null,closed_on:close||null,operating_status:$('#atsStatus').value,
-   target_hires:$('#atsTarget').value===''?null:Number($('#atsTarget').value),min_interview_pool:$('#atsMin').value===''?null:Number($('#atsMin').value),owner_name:$('#atsOwner').value.trim(),notes:$('#atsNotes').value.trim()};
+   target_hires:$('#atsTarget').value===''?null:Number($('#atsTarget').value),owner_name:$('#atsOwner').value.trim(),notes:$('#atsNotes').value.trim()};
   const btn=$('#saveATSMaster');btn.disabled=true;
   try{await saveATSPosting(p);ats.edit='';render()}catch(ex){btn.disabled=false;alert('공고 설정 저장 실패: '+ex.message)};
  }}
