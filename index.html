@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>채용 대시보드 | v2.11 리멤버 지원·소싱 분리</title>
+<title>채용 대시보드 | v2.12 HR팀 공용 클라우드</title>
 
 <style>
 :root{box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px);
@@ -200,7 +200,7 @@ nav button.on{background:var(--blue);color:#fff}
 <p class="mute">* 이력서 원문은 저장하지 않습니다. 클라우드 모드에서는 이름·평가 결과·제안 메시지가 Supabase에 저장됩니다. 개인·채용 관련 정보는 회사의 보안정책을 확인한 후 입력하세요.</p>
 </div>
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/dist/umd/supabase.min.js"></script>
-<script>window.RECRUIT_SUPABASE={url:"",publishableKey:""};</script>
+<script>window.RECRUIT_SUPABASE={url:"https://fkyaobqgjjkktanqtmry.supabase.co",publishableKey:"sb_publishable_HX33Sb2fiR_IHp0kS5foJg_xoL-Y6Te"};</script>
 <script>
 // 데이터 설계안.xlsx의 매핑 기준. 값 변경 시 같은 ATS 원본도 다음 업로드부터 새 기준으로 집계됩니다.
 window.ATS_CHANNEL_MAPPING={
@@ -469,7 +469,7 @@ async function loadATS(){
  ats.ready=false;ats.progress='ATS 자료를 불러오는 중…';
  try{
   if(cloudEnabled){
-   const [p,a,e,meta]=await Promise.all([atsCloudFetch('ats_postings'),atsCloudFetch('ats_applications'),atsCloudFetch('ats_stage_events'),cloudClient.from('ats_import_meta').select('as_of,uploaded_at').eq('user_id',cloudUser.id).maybeSingle()]);
+   const [p,a,e,meta]=await Promise.all([atsCloudFetch('ats_postings'),atsCloudFetch('ats_applications'),atsCloudFetch('ats_stage_events'),cloudClient.from('ats_import_meta').select('as_of,uploaded_at').eq('id',1).maybeSingle()]);
    if(meta.error)throw meta.error;
    ats.postings=p;ats.applications=a;ats.events=e;ats.asOf=meta.data?.as_of||null;ats.lastImport=meta.data?.uploaded_at||0;
   }else atsLoadLocal();
@@ -478,6 +478,7 @@ async function loadATS(){
  if(['dash','report','ats','master','upl'].includes(tab))render();
 }
 async function saveATSImport(p){
+ if(!canEdit())throw Error('조회 전용 계정입니다.');
  if(cloudEnabled&&(!cloudReady||!cloudUser))throw Error('클라우드 로그인이 필요합니다.');
  if(p.applications.length>30000||p.events.length>100000)throw Error('단일 업로드 허용 범위를 초과했습니다.');
  if(cloudEnabled){
@@ -491,9 +492,10 @@ async function saveATSImport(p){
  ats.postings=[...oldP.values()];ats.applications=[...oldA.values()];ats.events=[...oldE.values()];ats.lastImport=Date.now();ats.asOf=p.asOf;atsSaveLocal();return {postings:p.postings.length,applications:p.applications.length,events:p.events.length};
 }
 async function saveATSPosting(p){
+ if(!canEdit())throw Error('조회 전용 계정입니다.');
  if(cloudEnabled){const {error}=await cloudClient.from('ats_postings').update({opened_on:p.opened_on||null,closed_on:p.closed_on||null,operating_status:p.operating_status,
     target_hires:p.target_hires,min_interview_pool:p.min_interview_pool,owner_name:p.owner_name||null,notes:p.notes||null})
-   .eq('posting_id',p.posting_id).eq('user_id',cloudUser.id);if(error)throw error}
+   .eq('posting_id',p.posting_id);if(error)throw error}
  const existing=ats.postings.find(x=>x.posting_id===p.posting_id);if(existing)Object.assign(existing,p);
  if(!cloudEnabled)atsSaveLocal();
 }
@@ -538,6 +540,7 @@ function atsMasterCSV(){
  download('ATS_공고마스터_작성용.csv',csv(rows),'text/csv;charset=utf-8');
 }
 async function atsBulkSaveMaster(patches){
+ if(!canEdit())throw Error('조회 전용 계정입니다.');
  if(cloudEnabled){const {error}=await cloudClient.rpc('bulk_update_ats_postings',{p_rows:patches});if(error)throw error}
  for(const patch of patches){const p=ats.postings.find(x=>x.posting_id===patch.posting_id);if(!p)continue;
   for(const [k,v] of Object.entries(patch))if(k!=='posting_id'&&v!==null&&v!==undefined&&v!=='')p[k]=v;
@@ -1052,7 +1055,8 @@ const envCfg=window.RECRUIT_SUPABASE||{};
 const cloudConfig={url:(envCfg.url||savedConfig.url||'').trim(),publishableKey:(envCfg.publishableKey||savedConfig.publishableKey||'').trim()};
 const cloudEnabled=!!(cloudConfig.url&&cloudConfig.publishableKey);
 let cloudClient=null,cloudUser=null,cloudReady=!cloudEnabled,cloudStatus='로컬 저장',cloudError='',cloudRevision=0;
-let cloudSaving=false,cloudDirty=false,cloudConflict=false;
+let cloudSaving=false,cloudDirty=false,cloudConflict=false,cloudRole=null;
+const canEdit=()=>!cloudEnabled||cloudRole==='editor';
 const normalizeData=raw=>{const obj={...empty(),...(raw&&typeof raw==='object'&&!Array.isArray(raw)?raw:{})};for(const k of ['jds','candidates','assessments'])if(!Array.isArray(obj[k]))obj[k]=[];if(!obj.channelMappings||typeof obj.channelMappings!=='object'||Array.isArray(obj.channelMappings))obj.channelMappings={};return obj};
 const persist=()=>{
  data.updatedAt=now();
@@ -1060,9 +1064,9 @@ const persist=()=>{
  try{localStorage.setItem(KEY,JSON.stringify(data));return true}
  catch(e){alert('로컬 저장이 실패했습니다. JSON 백업을 내려받으세요.');return false}
 };
-const commit=fn=>{if(cloudEnabled&&(!cloudUser||!cloudReady||cloudConflict)){alert('로그인 또는 동기화 상태를 먼저 확인해 주세요.');return}fn();persist();render()};
+const commit=fn=>{if(!canEdit()){alert('조회 전용 계정입니다.');return}if(cloudEnabled&&(!cloudUser||!cloudReady||cloudConflict)){alert('로그인 또는 동기화 상태를 먼저 확인해 주세요.');return}fn();persist();render()};
 function syncUI(){
- const who=document.querySelector('#who');if(who)who.textContent=cloudEnabled?(cloudUser?`☁ ${cloudUser.email||'로그인'} · ${cloudStatus}`:'☁ 로그인 필요'):'로컬 저장 · 클라우드 미연결';
+ const who=document.querySelector('#who');if(who)who.textContent=cloudEnabled?(cloudUser?`☁ ${cloudUser.email||'로그인'} · ${canEdit()?'수정 가능':'조회 전용'} · ${cloudStatus}`:'☁ 로그인 필요'):'로컬 저장 · 클라우드 미연결';
  const b=document.querySelector('#syncBanner');if(!b)return;
  if(!cloudEnabled||!cloudUser){b.innerHTML='';return}
  if(cloudError||cloudConflict){b.innerHTML=`<div class="note o"><b>클라우드 저장 주의:</b> ${esc(cloudError||'동기화 오류')}<div class="row" style="margin-top:8px"><button class="btn s sm" id="cloudExport">현재 화면 데이터 JSON 백업</button><button class="btn s sm" id="cloudReload">서버에서 다시 불러오기</button>${!cloudConflict?'<button class="btn s sm" id="cloudRetry">저장 재시도</button>':''}</div></div>`;
@@ -1090,7 +1094,7 @@ async function flushCloud(){
 function cloudGate(){
  document.querySelector('#nav').innerHTML='';document.querySelector('#syncBanner').innerHTML='';
  document.querySelector('#who').textContent='☁ Supabase 로그인';
- document.querySelector('#view').innerHTML=`<div class="card login-card"><h2>채용 대시보드 로그인</h2><p class="mute">Supabase Auth 계정으로 로그인하면 본인 데이터만 불러옵니다.</p>
+ document.querySelector('#view').innerHTML=`<div class="card login-card"><h2>채용 대시보드 로그인</h2><p class="mute">승인된 HR팀 계정으로 로그인하면 회사 공용 채용 데이터를 불러옵니다.</p>
  ${cloudError?`<div class="note o">${esc(cloudError)}</div>`:''}
  <label>이메일</label><input id="loginEmail" type="email" autocomplete="username" placeholder="user@example.com">
  <label>비밀번호</label><input id="loginPassword" type="password" autocomplete="current-password" placeholder="비밀번호">
@@ -1106,7 +1110,12 @@ function cloudGate(){
 async function loadCloudData(){
  cloudReady=false;cloudDirty=false;cloudConflict=false;cloudError='';cloudStatus='불러오는 중';
  try{
-  const {data:row,error}=await cloudClient.from('recruit_dashboard_state').select('payload,revision').eq('user_id',cloudUser.id).maybeSingle();
+  cloudRole=null;data=empty();ats.postings=[];ats.applications=[];ats.events=[];ats.ready=false;ats.asOf=null;ats.lastImport=0;ats.preview=null;ats.masterPreview=null;ats.edit='';
+  const {data:membership,error:memberError}=await cloudClient.from('recruit_members').select('access_role').eq('user_id',cloudUser.id).maybeSingle();
+  if(memberError)throw memberError;
+  if(!membership||!['editor','viewer'].includes(membership.access_role))throw Error('승인된 HR팀 계정이 아닙니다. 관리자에게 문의해 주세요.');
+  cloudRole=membership.access_role;
+  const {data:row,error}=await cloudClient.from(canEdit()?'recruit_dashboard_state':'recruit_channel_state').select('payload,revision').eq('id',1).single();
   if(error)throw error;
   data=normalizeData(row?.payload);cloudRevision=Number(row?.revision||0);cloudReady=true;cloudStatus='불러오기 완료';
   tab='dash';selectedPosition=null;staged=null;editingJd=null;
@@ -1145,11 +1154,12 @@ function download(name,content,type='text/plain;charset=utf-8'){
  a.href=url;a.download=name;a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);
 }
 function nav(){
- $('#nav').innerHTML=tabs.map(([k,n])=>`<button data-tab="${k}" class="${k===tab?'on':''}">${n}</button>`).join('');
+ $('#nav').innerHTML=tabs.filter(([k])=>canEdit()||['dash','report'].includes(k)).map(([k,n])=>`<button data-tab="${k}" class="${k===tab?'on':''}">${n}</button>`).join('');
  $$('[data-tab]').forEach(n=>n.onclick=()=>{tab=n.dataset.tab;selectedPosition=null;ats.selected='';staged=null;starterPostingId='';render()});
+ if(cloudEnabled&&cloudUser){$('#nav').insertAdjacentHTML('beforeend','<button id="sharedRefresh">새로고침</button><button id="sharedLogout">로그아웃</button>');$('#sharedRefresh').onclick=()=>{if(cloudSaving||cloudDirty){alert('저장이 완료된 후 새로고침해 주세요.');return}void loadCloudData()};$('#sharedLogout').onclick=async()=>{if(cloudSaving||cloudDirty){alert('저장이 완료된 후 로그아웃해 주세요.');return}const {error}=await cloudClient.auth.signOut();if(error){alert(error.message);return}cloudUser=null;cloudRole=null;cloudReady=false;data=empty();ats.postings=[];ats.applications=[];ats.events=[];ats.ready=false;cloudGate()}};
  syncUI();
 }
-function render(){if(cloudEnabled&&!cloudReady){cloudGate();return}nav();({dash,report:atsAnalytics,channels:atsChannelManager,master:atsMaster,src,eff,jd,ana,upl:atsUpload,settings})[tab]();syncUI();}
+function render(){if(cloudEnabled&&!cloudReady){cloudGate();return}if(!canEdit()&&!['dash','report'].includes(tab))tab='dash';nav();({dash,report:atsAnalytics,channels:atsChannelManager,master:atsMaster,src,eff,jd,ana:ana,upl:atsUpload,settings})[tab]();if(!canEdit())for(const id of ['toATSUpload','toMaster','goChannelMapping'])document.getElementById(id)?.remove();syncUI();}
 function pill(s,color=''){return `<span class="pill ${color}">${esc(s)}</span>`;}
 function countKpis(items){return `<div class="grid g4">${items.map(x=>`<div class="kpi ${x[2]||''}"><small>${esc(x[0])}</small><b>${typeof x[1]==='string'&&!Number.isFinite(Number(x[1]))?`<span style="font-size:16px">${esc(x[1])}</span>`:money(x[1])}</b>${x[3]?`<small>${esc(x[3])}</small>`:''}</div>`).join('')}</div>`;}
 // 모든 채용 지표는 ATS 원본 데이터를 단일 기준으로 사용합니다.
