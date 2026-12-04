@@ -356,6 +356,8 @@ function atsKoreanDate(s){
  const d=new Date(s);return Number.isNaN(d.getTime())?null:d.toLocaleDateString('sv-SE',{timeZone:'Asia/Seoul'});
 }
 function atsStatus(p){return p.operating_status||'미확인'}
+// 인재풀 등록은 평가중 상태라도 현재 채용 전형 및 대기 집계에서 제외합니다.
+function atsIsTalentPool(p,a){return /인재\s*(?:pool|풀)/i.test(String(p?.title||''))||/인재\s*(?:pool|풀)/i.test(String(a?.current_stage||''));}
 function atsScope(p,scope){return scope==='all'||(scope==='open'?atsStatus(p)==='진행중':atsStatus(p)==='마감')}
 function atsOperatingDays(p,asOf){
  if(!p.opened_on)return null;
@@ -569,7 +571,7 @@ function atsModel(){
    if(reached.has('2차 인터뷰')&&!reached.has('1차 인터뷰'))stat.directToSecond++;
    const channel=atsChannel(a.source_raw),ch=stat.channels[channel]||(stat.channels[channel]={all:0,interview:0,accepted:0});ch.all++;if(it)ch.interview++;if(state==='합격')ch.accepted++;
    if(state==='합격'){stat.accepted++;if(a.accepted_at&&a.applied_at){const dur=(new Date(a.accepted_at)-new Date(a.applied_at))/86400000;if(dur>=0)stat.daysToATSOffer.push(dur)}}
-   if(state==='평가중'){
+   if(state==='평가중'&&!atsIsTalentPool(p,a)){
     stat.active++;stat.stageNow[sg]=(stat.stageNow[sg]||0)+1;
     if(ATS_INTERVIEW_GROUPS.has(sg))stat.interviewActive++;
     const matches=events.filter(e=>e.to_stage===a.current_stage).sort((a,b)=>b.moved_at.localeCompare(a.moved_at));
@@ -581,7 +583,7 @@ function atsModel(){
   }
   total+=stat.total;active+=stat.active;accepted+=stat.accepted;waiting+=stat.waiting;estimated+=stat.waitingEstimated;unresolved+=stat.waitingUnknown;
   const low=Number(stat.min_interview_pool)||0;
-  stat.needsSource=stat.operating_status==='진행중'&&low>0&&stat.interviewActive<low;
+  stat.needsSource=!atsIsTalentPool(p)&&stat.operating_status==='진행중'&&low>0&&stat.interviewActive<low;
   groups.push(stat);
  }
  return {groups,total,active,accepted,waiting,estimated,unresolved,masters:master,
@@ -602,7 +604,7 @@ function atsDash(){
  const lateRows=rows.filter(p=>p.waiting>0&&atsStatus(p)==='진행중').sort((a,b)=>b.waiting-a.waiting);
  const interviewPositions=rows.filter(p=>p.interviewActive>0).length;
  const scoreValues=online
-   ?[['진행 중 공고',rows.length,'개','공고 마스터 기준','blue'],['현재 평가중',sum('active'),'명','종료된 지원자 제외',''],['면접 진행',sum('interviewActive'),'명',interviewPositions+'개 공고에서 진행','green'],['장기 대기',sum('waiting'),'명','현 전형 기준일 초과','orange']]
+   ?[['진행 중 공고',rows.length,'개','공고 마스터 기준','blue'],['현재 평가중',sum('active'),'명','종료된 지원자·인재풀 제외',''],['면접 진행',sum('interviewActive'),'명',interviewPositions+'개 공고에서 진행','green'],['장기 대기',sum('waiting'),'명','현 전형 기준일 초과','orange']]
    :[['조회 공고',rows.length,'개',scope==='all'?'모든 운영 상태 포함':'마감 처리된 공고','blue'],['누적 지원',sum('total'),'건','공고ID + 지원자ID',''],['면접 진입 확인',reached,'건','확인 가능한 이력 기준','green'],['최종합격',sum('accepted'),'건',lead.length?'합격 소요 확인 '+lead.length+'건':'실제 입사와 별도','']];
  const title=online?'지금 채용이 어떻게 진행되고 있나요?':scope==='closed'?'마감된 채용의 결과를 한눈에':'우리 회사 채용의 전체 흐름';
  const sorted=[...rows].sort((a,b)=> online?Number(b.needsSource)-Number(a.needsSource)||b.waiting-a.waiting||b.active-a.active: b.total-a.total);
@@ -624,8 +626,8 @@ function atsDash(){
    <td>${online?(p.needsSource?'<span class="v-tag orange">소싱 검토</span>':p.min_interview_pool?'<span class="v-tag green">기준 충족</span>':'<span class="mute">기준 미설정</span>'):'<span class="v-clickthrough">상세 ›</span>'}</td></tr>`;
  $('#view').innerHTML=`<section class="dash-head"><div><div class="dash-eyebrow">01 · 채용 운영 현황</div><h2 class="dash-title">${title}</h2><p class="dash-description">ATS 업로드 기록을 기준으로 계산한 채용 지표입니다.</p></div><div class="dash-toolbar"><div class="dash-segments" role="group" aria-label="공고 운영 상태 필터">${[['open','진행 중'],['closed','마감'],['all','전체']].map(([k,l])=>`<button type="button" class="${scope===k?'active':''}" data-ats-scope="${k}" aria-pressed="${scope===k}">${l} ${k==='all'?model.groups.length:model.groups.filter(p=>atsScope(p,k)).length}</button>`).join('')}</div><button class="btn s sm" id="toReport">채용 성과 ›</button></div></section>
  <div class="visual-kpis">${scoreValues.map(([label,value,unit,detail,tint])=>`<article class="visual-kpi ${tint}"><span class="vk-label">${label}</span><strong class="vk-value">${money(value)}<span style="font-size:14px;font-weight:600"> ${unit}</span></strong><span class="vk-detail">${esc(detail)}</span></article>`).join('')}</div>
- <div class="v-two-col"><section class="card"><div class="v-section-top"><div><h2 class="v-panel-title">${online?'현재 전형별 진행 인원':'포지션별 채용 규모'}</h2><p class="v-panel-desc">${online?'평가중 지원자만 · 현 단계 기준':'지원 건이 많은 공고 순 · 상위 6개'}</p></div><button type="button" class="v-link" id="dashGoReport">지표 자세히 보기 ›</button></div>
- ${online?`<div class="v-bars">${currentStages.length?currentStages.map(s=>`<div class="v-bar-row"><span class="v-bar-name">${esc(s.name)}</span><div class="v-hbar"><i style="width:${(s.count/Math.max(1,Math.max(1,...currentStages.map(x=>x.count)))*100).toFixed(1)}%"></i></div><span class="v-bar-value">${money(s.count)}명</span></div>`).join(''):'<div class="v-empty">현재 평가중인 지원자가 없어요.</div>'}</div>`:
+ <div class="v-two-col"><section class="card"><div class="v-section-top"><div><h2 class="v-panel-title">${online?'현재 전형별 진행 인원':'포지션별 채용 규모'}</h2><p class="v-panel-desc">${online?'평가중 지원자만 · 인재풀 제외':'지원 건이 많은 공고 순 · 상위 6개'}</p></div><button type="button" class="v-link" id="dashGoReport">지표 자세히 보기 ›</button></div>
+ ${online?`<div class="v-bars">${currentStages.length?currentStages.map(s=>`<div class="v-bar-row"><span class="v-bar-name">${esc(s.name)}</span><div class="v-hbar"><i style="width:${(s.count/Math.max(1,Math.max(1,...currentStages.map(x=>x.count)))*100).toFixed(1)}%"></i></div><span class="v-bar-value">${money(s.count)}명</span></div>`).join(''):'<div class="v-empty">현재 전형 진행 중인 지원자가 없어요.</div>'}</div>`:
  `<div class="v-bars">${sorted.slice(0,6).map(p=>`<div class="v-bar-row"><span class="v-bar-name" title="${esc(p.title)}">${esc(p.title)}</span><div class="v-hbar"><i style="width:${(p.total/Math.max(1,sorted[0]?.total||1)*100).toFixed(1)}%"></i></div><span class="v-bar-value">${money(p.total)}건</span></div>`).join('')}</div>`}</section>
  <section class="card">${statusSummary}</section></div>
  <section class="card"><div class="v-section-top"><div><h2 class="v-panel-title">공고별 현황</h2><p class="v-panel-desc">포지션을 클릭하면 전형·채널 상세 지표를 볼 수 있어요.</p></div><button type="button" id="toMaster" class="btn s sm">공고 마스터</button></div>
@@ -646,7 +648,7 @@ function atsDetail(){
  $('#view').innerHTML=`<div class="card"><button class="btn s sm" id="atsBack">← 채용 현황</button><h2 style="margin:12px 0">${esc(p.title)} <span class="mute">ID ${esc(p.posting_id)}</span></h2>
  ${countKpis([['총 지원',p.total,'dark'],['현재 평가중',p.active],['면접 단계 진행',p.interviewActive],['최종합격',p.accepted,'green']])}
  <div class="note">운영 상태 <b>${esc(atsStatus(p))}</b> · 실제 오픈일 <b>${esc(p.opened_on||'미확인')}</b> · 실제 클로징일 <b>${esc(p.closed_on||'미확인')}</b><div style="margin-top:5px">ATS 참고 정보: 최초 지원일 <b>${esc(atsKoreanDate(p.firstApplied)||'데이터 없음')}</b> · 최근 지원일 <b>${esc(atsKoreanDate(p.lastApplied)||'데이터 없음')}</b></div><div style="margin-top:5px">공고 운영기간 <b>${operationDays===null?'데이터 없음':operationDays+'일'}</b> · 지원→최종합격 평균 <b>${avg}${avg==='-'?' (데이터 없음)':'일'}</b></div><div class="mute">최초·최근 지원일은 실제 공고 오픈·클로징일을 대신하지 않습니다. 합격일자가 있는 지원자만 지원→최종합격 소요일에 포함됩니다.</div></div></div>
- <div class="grid g2"><div class="card"><h2>현재 진행 단계 <span class="mute">평가중만</span></h2>${Object.entries(p.stageNow).length?Object.entries(p.stageNow).map(([k,v])=>`<div class="row" style="justify-content:space-between;margin:9px 0"><span>${esc(k)}</span><b>${v}명</b></div>`).join(''):'<div class="empty">현재 평가중인 지원자 없음</div>'}
+ <div class="grid g2"><div class="card"><h2>현재 진행 단계 <span class="mute">평가중만 · 인재풀 제외</span></h2>${Object.entries(p.stageNow).length?Object.entries(p.stageNow).map(([k,v])=>`<div class="row" style="justify-content:space-between;margin:9px 0"><span>${esc(k)}</span><b>${v}명</b></div>`).join(''):'<div class="empty">현재 평가중인 지원자 없음</div>'}
  <div class="note">대기 기준 초과 <b>${p.waiting}건</b> · 접수일로 진입일 추정 <b>${p.waitingEstimated}건</b> · 진입일 확인 불가 <b>${p.waitingUnknown}건</b></div></div>
  <div class="card"><h2>전형 진입 건 <span class="mute">실제 확인 가능한 이력만</span></h2>${reached.map(k=>`<div class="row" style="flex-wrap:nowrap;margin:10px 0"><span style="width:102px;font-size:13px">${esc(k)}</span><div class="bar" style="flex:1"><i style="width:${percent(p.reached[k],p.total)}%;background:var(--blue)"></i></div><b>${p.reached[k]}</b><span class="mute" style="width:48px;text-align:right">${percent(p.reached[k],p.total)}%</span></div>`).join('')}
  <p class="mute">1차→2차(두 전형 모두 확인): ${p.bothInterviews}/${p.reached['1차 인터뷰']} (${percent(p.bothInterviews,p.reached['1차 인터뷰'])}%). 1차 확인 없이 2차 도달 ${p.directToSecond}건은 분자에서 제외.</p></div></div>
@@ -846,7 +848,7 @@ function anBuild(){
      // Reset the new stage's entry when it is actually reached. Stage skipping stays skipped.
      if(from!==to)lastEntry.set(to,e.moved_at);
    }
-   if(a.current_status==='평가중'){
+   if(a.current_status==='평가중'&&!atsIsTalentPool(byPosting.get(a.posting_id),a)){
      stats.current++;po.active++;
      const group=atsStage(a.current_stage),entry=anEntryForCurrent(a,events),day=anDelta(entry,ats.asOf||new Date().toISOString());
      if(stages.has(group)){
@@ -945,8 +947,8 @@ function atsAnalytics(){
  <div class="v-grid-even"><section class="card"><div class="v-section-top"><div><h2 class="v-panel-title">전형별 처리기간</h2><p class="v-panel-desc">확인된 전형 진입·이동 기록의 중앙값</p></div><span class="mute">단위: 일</span></div>
  ${elapsed.length?elapsed.map(s=>`<div class="v-duration-row"><strong>${esc(s.name)}</strong><div class="v-hbar ${s.median===maxDuration?'orange':''}"><i style="width:${(s.median/maxDuration*100).toFixed(1)}%"></i></div><span class="v-duration-value">${s.median.toFixed(1)}일</span><small class="v-sample">${money(s.observed.length)}건</small></div>`).join(''):'<div class="v-empty">처리기간을 확인할 수 없어요.</div>'}
  <p class="v-note">이동 기록이 없는 지원자는 계산하지 않아요. 표본 수와 함께 해석해 주세요.</p></section>
- <section class="card"><div class="v-section-top"><div><h2 class="v-panel-title">현재 대기·병목</h2><p class="v-panel-desc">평가중 지원자 중 기준 대기일을 넘긴 인원</p></div><span class="v-tag ${r.stats.overdue?'orange':'green'}">총 ${money(r.stats.overdue)}명</span></div>
- ${r.stages.filter(s=>s.current||s.late||s.unknown).length?r.stages.filter(s=>s.current||s.late||s.unknown).sort((a,b)=>b.late-a.late||b.current-a.current).map(s=>`<div class="v-wait-row"><span>${esc(s.name)}</span><b style="color:${s.late?'var(--orange)':'var(--ink)'}">${money(s.late)}명</b><small>진행 ${money(s.current)}명</small></div>`).join(''):'<div class="v-empty">현재 평가중인 지원자가 없어요.</div>'}
+ <section class="card"><div class="v-section-top"><div><h2 class="v-panel-title">현재 대기·병목</h2><p class="v-panel-desc">평가중 지원자 중 기준 대기일 초과 · 인재풀 제외</p></div><span class="v-tag ${r.stats.overdue?'orange':'green'}">총 ${money(r.stats.overdue)}명</span></div>
+ ${r.stages.filter(s=>s.current||s.late||s.unknown).length?r.stages.filter(s=>s.current||s.late||s.unknown).sort((a,b)=>b.late-a.late||b.current-a.current).map(s=>`<div class="v-wait-row"><span>${esc(s.name)}</span><b style="color:${s.late?'var(--orange)':'var(--ink)'}">${money(s.late)}명</b><small>진행 ${money(s.current)}명</small></div>`).join(''):'<div class="v-empty">현재 전형 진행 중인 지원자가 없어요.</div>'}
  <p class="v-note">진입일 확인 불가 ${money(r.stages.reduce((a,s)=>a+s.unknown,0)+r.stats.unknownWaiting)}명 · 원본 추출 시점 기준</p></section></div>
  <section class="card"><div class="v-section-top"><div><h2 class="v-panel-title">공고별 성과</h2><p class="v-panel-desc">지원 규모순 · 공고를 선택하면 분석 범위가 바뀝니다.</p></div></div>
  <div class="scroll"><table class="v-compact-table"><thead><tr><th>공고</th><th>지원</th><th>면접 진입</th><th>면접률</th><th>최종합격</th><th>합격 소요일</th><th>분석</th></tr></thead><tbody>${r.postings.slice(0,8).map(x=>`<tr><td><b class="v-pos">${esc(x.name)}</b><span class="mute">#${esc(x.id)}</span></td><td>${money(x.total)}</td><td>${money(x.interview)}</td><td>${percent(x.interview,x.total)}%</td><td>${money(x.accepted)}</td><td>${anFmt(anAvg(x.knownLead))}</td><td><button type="button" class="btn s sm" data-an-pid="${esc(x.id)}">선택</button></td></tr>`).join('')||'<tr><td colspan="7" class="v-empty">해당 기간의 지원자가 없어요.</td></tr>'}</tbody></table></div>
